@@ -106,8 +106,9 @@ def _compute_ordered_centerline(mask: np.ndarray, num_waypoints: int) -> np.ndar
         raise ValueError("Extracted track mask is too thin or fragmented to form a loop.")
     pts = np.stack([xs, ys], axis=1).astype(np.float32)
     visited = np.zeros(len(pts), dtype=bool)
-    ordered = [pts[0]]
-    visited[0] = True
+    start_idx = int(np.argmin(np.abs(pts[:, 1] - mask.shape[0] * 0.5) + pts[:, 0] * 0.5))
+    ordered = [pts[start_idx]]
+    visited[start_idx] = True
     for _ in range(len(pts) - 1):
         curr = ordered[-1]
         dists = np.sum((pts - curr) ** 2, axis=1)
@@ -173,7 +174,7 @@ def auto_extract_track(
         dist_to_curb = cv2.distanceTransform(inv_curbs, cv2.DIST_L2, 5)
         # Keep asphalt within 34px of painted curbs, excluding outer perimeter road
         ribbon = np.where((dist_to_curb >= 3) & (dist_to_curb <= 36), 255, 0).astype(np.uint8)
-        ribbon[:12, :] = 0; ribbon[-12:, :] = 0; ribbon[:, :12] = 0; ribbon[:, -12:] = 0
+        ribbon[:32, :] = 0; ribbon[-22:, :] = 0; ribbon[:, :85] = 0; ribbon[:, -35:] = 0
         ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=2)
         ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
         n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(ribbon)
