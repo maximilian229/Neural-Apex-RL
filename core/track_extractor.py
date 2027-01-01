@@ -124,3 +124,24 @@ def _compute_ordered_centerline(mask: np.ndarray, num_waypoints: int) -> np.ndar
     u_fine = np.linspace(0, 1, num_waypoints, endpoint=False)
     sx, sy = splev(u_fine, tck)
     return np.stack([sx, sy], axis=1).astype(np.float32)
+
+
+def build_track_from_waypoints(
+    waypoints: list[list[float]],
+    track_width: int = 32,
+    target_size: tuple[int, int] = (800, 600),
+    num_waypoints: int = 260,
+) -> TrackData:
+    pts = np.array(waypoints, dtype=np.float32)
+    tck, _ = splprep([pts[:, 0], pts[:, 1]], s=0, per=True)
+    u_fine = np.linspace(0, 1, num_waypoints, endpoint=False)
+    sx, sy = splev(u_fine, tck)
+    centerline = np.stack([sx, sy], axis=1).astype(np.float32)
+    w, h = target_size
+    mask = np.zeros((h, w), dtype=np.uint8)
+    pts_int = centerline.reshape((-1, 1, 2)).astype(np.int32)
+    cv2.polylines(mask, [pts_int], True, 255, track_width, cv2.LINE_AA)
+    mask = np.where(mask > 127, 255, 0).astype(np.uint8)
+    start_pos = (float(centerline[0, 0]), float(centerline[0, 1]))
+    start_angle = float(np.arctan2(centerline[1, 1] - centerline[0, 1], centerline[1, 0] - centerline[0, 0]))
+    return TrackData(mask, centerline, start_pos, start_angle)

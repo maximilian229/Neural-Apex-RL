@@ -1,7 +1,7 @@
 import asyncio, base64, json, os, cv2, numpy as np, torch
 from fastapi import FastAPI, File, Form, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
-from core.track_extractor import extract_from_satellite, generate_procedural_track
+from core.track_extractor import extract_from_satellite, generate_procedural_track, build_track_from_waypoints
 from core.env import RaceTrackEnv
 from core.ppo import ActorCritic, RolloutBuffer, PPOTrainer
 
@@ -21,7 +21,10 @@ if os.path.exists("checkpoints/stage1_general.pt"):
     state["model"].load_state_dict(torch.load("checkpoints/stage1_general.pt", map_location="cpu"))
 
 def _mask_to_b64(mask: np.ndarray) -> str:
-    _, buf = cv2.imencode(".png", mask)
+    vis = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGRA)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(vis, contours, -1, (0, 0, 0, 255), thickness=4)
+    _, buf = cv2.imencode(".png", vis)
     return "data:image/png;base64," + base64.b64encode(buf).decode("utf-8")
 
 @app.get("/")
@@ -57,6 +60,20 @@ async def upload_map(file: UploadFile = File(...), seed_x: int = Form(...), seed
     _, sat_buf = cv2.imencode(".png", img_resized)
     state["track_image_b64"] = "data:image/png;base64," + base64.b64encode(sat_buf).decode("utf-8")
     state["track"] = extract_from_satellite(path, seed_xy=(seed_x, seed_y), color_tol=tol, target_size=(800, 600))
+    state["best_lap"] = None
+    state["lap_history"] = []
+    return await get_state()
+
+
+@app.post("/api/trace_track")
+async def trace_track(file: UploadFile = File(...), waypoints: str = Form(...), track_width: int = Form(32)):
+    raw = await file.read()
+    path = "tracks/uploaded_map.png"
+    open(path, "wb").write(raw)
+    img_resized = cv2.resize(cv2.imread(path), (800, 600), interpolation=cv2.INTER_AREA)
+    _, sat_buf = cv2.imencode(".png", img_resized)
+    state["track_image_b64"] = "data:image/png;base64," + base64.b64encode(sat_buf).decode("utf-8")
+    state["track"] = build_track_from_waypoints(json.loads(waypoints), track_width=track_width)
     state["best_lap"] = None
     state["lap_history"] = []
     return await get_state()

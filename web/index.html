@@ -28,6 +28,10 @@
       <label>Tolerance: <span id="tolVal">16</span></label>
       <input type="range" id="tol" min="6" max="60" value="16" oninput="document.getElementById('tolVal').innerText=this.value" />
       <span class="hint">Select image, then click on the asphalt on the canvas.</span>
+      <label>Track Width: <span id="wVal">32</span> px</label>
+      <input type="range" id="tWidth" min="18" max="60" value="32" oninput="document.getElementById('wVal').innerText=this.value" />
+      <button style="background:#7c3aed" id="traceBtn" onclick="toggleTrace()">Start Loop Tracer</button>
+      <button class="green" onclick="finishTrace()">Build Black-Wall Track</button>
       <button onclick="loadProcedural()">Generate Random Circuit</button>
     </div>
     <div class="card">
@@ -52,6 +56,16 @@
   <script>
     const canvas = document.getElementById("simCanvas"), ctx = canvas.getContext("2d");
     let maskImg = null, satImg = null, pendingFile = null;
+    let tracing = false, tracePts = [];
+    function toggleTrace() { tracing = !tracing; tracePts = []; document.getElementById("traceBtn").innerText = tracing ? "Click Corners on Map..." : "Start Loop Tracer"; }
+    async function finishTrace() {
+      if (!pendingFile || tracePts.length < 4) return;
+      tracing = false; document.getElementById("traceBtn").innerText = "Start Loop Tracer";
+      const fd = new FormData(); fd.append("file", pendingFile);
+      fd.append("waypoints", JSON.stringify(tracePts)); fd.append("track_width", document.getElementById("tWidth").value);
+      applyTrackData(await (await fetch("/api/trace_track", { method: "POST", body: fd })).json());
+      tracePts = []; ws.send(JSON.stringify({ type: "reset_track" }));
+    }
     document.getElementById("mapFile").onchange = (e) => {
       pendingFile = e.target.files[0];
       if (!pendingFile) return;
@@ -60,6 +74,7 @@
       r.readAsDataURL(pendingFile);
     };
     canvas.onclick = async (e) => {
+      if (tracing) { const r = canvas.getBoundingClientRect(); tracePts.push([Math.round(e.clientX - r.left), Math.round(e.clientY - r.top)]); return; }
       if (!pendingFile) return;
       const rect = canvas.getBoundingClientRect();
       const fd = new FormData();
