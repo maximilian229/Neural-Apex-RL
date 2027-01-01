@@ -30,7 +30,8 @@
       <span class="hint">Select image, then click on the asphalt on the canvas.</span>
       <label>Track Width: <span id="wVal">32</span> px</label>
       <input type="range" id="tWidth" min="18" max="60" value="32" oninput="document.getElementById('wVal').innerText=this.value" />
-      <button style="background:#7c3aed" id="traceBtn" onclick="toggleTrace()">Start Loop Tracer</button>
+      <button style="background:#0ea5e9" onclick="autoDetect()">AI Auto-Trace Track (0 Clicks)</button>
+      <button style="background:#7c3aed" id="traceBtn" onclick="toggleTrace()">Manual Loop Tracer</button>
       <button class="green" onclick="finishTrace()">Build Black-Wall Track</button>
       <button onclick="loadProcedural()">Generate Random Circuit</button>
     </div>
@@ -57,6 +58,14 @@
     const canvas = document.getElementById("simCanvas"), ctx = canvas.getContext("2d");
     let maskImg = null, satImg = null, pendingFile = null;
     let tracing = false, tracePts = [];
+    async function autoDetect() {
+      if (!pendingFile) { alert("Select a satellite image first!"); return; }
+      const fd = new FormData(); fd.append("file", pendingFile);
+      const res = await fetch("/api/auto_extract", { method: "POST", body: fd });
+      if (!res.ok) { alert("Auto-trace needed clearer borders—try Manual Loop Tracer!"); return; }
+      applyTrackData(await res.json());
+      ws.send(JSON.stringify({ type: "reset_track" }));
+    }
     function toggleTrace() { tracing = !tracing; tracePts = []; document.getElementById("traceBtn").innerText = tracing ? "Click Corners on Map..." : "Start Loop Tracer"; }
     async function finishTrace() {
       if (!pendingFile || tracePts.length < 4) return;

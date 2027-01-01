@@ -145,3 +145,77 @@ def build_track_from_waypoints(
     start_pos = (float(centerline[0, 0]), float(centerline[0, 1]))
     start_angle = float(np.arctan2(centerline[1, 1] - centerline[0, 1], centerline[1, 0] - centerline[0, 0]))
     return TrackData(mask, centerline, start_pos, start_angle)
+
+
+def auto_extract_track(
+    image_path: str,
+    target_size: tuple[int, int] = (800, 600),
+    num_waypoints: int = 260,
+) -> TrackData:
+    """
+    Zero-click AI track extractor:
+    1. Detects FIA/CIK blue/red curbs & grass barriers.
+    2. Segments asphalt candidates via K-Means color clustering in LAB space.
+    3. Scores connected components by closed-loop topology (holes + perimeter)
+       to automatically isolate the race circuit and draw crisp black walls.
+    """
+    img = cv2.imread(image_path)
+    if img is None:
+        raise FileNotFoundError(f"Could not load image: {image_path}")
+
+    img = cv2.resize(img, target_size, interpolation=cv2.INTER_AREA)
+    h, w = img.shape[:2]
+    blurred = cv2.bilateralFilter(img, d=9, sigmaColor=50, sigmaSpace=50)
+    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
+
+    # 1. Hard barriers: blue runoff aprons, red curbs, and green grass
+    blue_b = cv2.inRange(hsv, (95, 55, 50), (135, 255, 255))
+    red_b = cv2.bitwise_or(cv2.inRange(hsv, (0, 70, 50), (12, 255, 255)), cv2.inRange(hsv, (165, 70, 50), (180, 255, 255)))
+    grass_b = cv2.inRange(hsv, (35, 45, 40), (85, 255, 255))
+    barriers = cv2.dilate(cv2.bitwise_or(blue_b, cv2.bitwise_or(red_b, grass_b)), np.ones((3, 3), np.uint8), iterations=1)
+
+    # 2. K-Means color quantization (K=4) to separate racing asphalt from infield concrete
+    pixels = lab.reshape((-1, 3)).astype(np.float32)
+    _, labels, _ = cv2.kmeans(pixels, 4, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 15, 1.0), 3, cv2.KMEANS_PP_CENTERS)
+    quant = labels.reshape((h, w))
+
+    best_mask = None
+    best_score = -1.0
+
+    # 3. Evaluate each color cluster & connected region for closed-loop circuit geometry
+    for k in range(4):
+        cand = np.where((quant == k) & (barriers == 0), 255, 0).astype(np.uint8)
+        cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)), iterations=2)
+        cand = cv2.morphologyEx(cand, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+
+        n_labels, cc_labels, stats, _ = cv2.connectedComponentsWithStats(cand)
+        for lbl in range(1, n_labels):
+            area = stats[lbl, cv2.CC_STAT_AREA]
+            bw, bh = stats[lbl, cv2.CC_STAT_WIDTH], stats[lbl, cv2.CC_STAT_HEIGHT]
+            if area < 5000 or area > (w * h * 0.55) or bw < w * 0.45 or bh < h * 0.45:
+                continue
+            comp = np.where(cc_labels == lbl, 255, 0).astype(np.uint8)
+            contours, hierarchy = cv2.findContours(comp, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+            has_hole = hierarchy is not None and np.any(hierarchy[0][:, 3] != -1)
+            perim = sum(cv2.arcLength(c, True) for c in contours)
+            # Race tracks are long, thin closed loops (high perimeter^2 / area + interior hole)
+            compactness = (perim ** 2) / (area + 1e-5)
+            score = compactness * (2.5 if has_hole else 0.5)
+            if score > best_score:
+                best_score = score
+                best_mask = comp
+
+    if best_mask is None:
+        raise ValueError("Auto-detector could not isolate a closed track loop; try adjusting image crop.")
+
+    # Smooth centerline & rebuild uniform track ribbon with crisp walls
+    centerline = _compute_ordered_centerline(best_mask, num_waypoints)
+    clean_mask = np.zeros((h, w), dtype=np.uint8)
+    pts_int = centerline.reshape((-1, 1, 2)).astype(np.int32)
+    cv2.polylines(clean_mask, [pts_int], True, 255, 32, cv2.LINE_AA)
+    clean_mask = np.where(clean_mask > 127, 255, 0).astype(np.uint8)
+
+    start_pos = (float(centerline[0, 0]), float(centerline[0, 1]))
+    start_angle = float(np.arctan2(centerline[1, 1] - centerline[0, 1], centerline[1, 0] - centerline[0, 0]))
+    return TrackData(clean_mask, centerline, start_pos, start_angle)

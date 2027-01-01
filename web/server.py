@@ -1,7 +1,7 @@
 import asyncio, base64, json, os, cv2, numpy as np, torch
 from fastapi import FastAPI, File, Form, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
-from core.track_extractor import extract_from_satellite, generate_procedural_track, build_track_from_waypoints
+from core.track_extractor import extract_from_satellite, generate_procedural_track, build_track_from_waypoints, auto_extract_track
 from core.env import RaceTrackEnv
 from core.ppo import ActorCritic, RolloutBuffer, PPOTrainer
 
@@ -73,7 +73,21 @@ async def trace_track(file: UploadFile = File(...), waypoints: str = Form(...), 
     img_resized = cv2.resize(cv2.imread(path), (800, 600), interpolation=cv2.INTER_AREA)
     _, sat_buf = cv2.imencode(".png", img_resized)
     state["track_image_b64"] = "data:image/png;base64," + base64.b64encode(sat_buf).decode("utf-8")
-    state["track"] = build_track_from_waypoints(json.loads(waypoints), track_width=track_width)
+    state["track"] = build_track_from_waypoints, auto_extract_track(json.loads(waypoints), track_width=track_width)
+    state["best_lap"] = None
+    state["lap_history"] = []
+    return await get_state()
+
+
+@app.post("/api/auto_extract")
+async def auto_extract(file: UploadFile = File(...)):
+    raw = await file.read()
+    path = "tracks/uploaded_map.png"
+    open(path, "wb").write(raw)
+    img_resized = cv2.resize(cv2.imread(path), (800, 600), interpolation=cv2.INTER_AREA)
+    _, sat_buf = cv2.imencode(".png", img_resized)
+    state["track_image_b64"] = "data:image/png;base64," + base64.b64encode(sat_buf).decode("utf-8")
+    state["track"] = auto_extract_track(path, target_size=(800, 600))
     state["best_lap"] = None
     state["lap_history"] = []
     return await get_state()
