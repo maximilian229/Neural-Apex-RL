@@ -152,13 +152,6 @@ def auto_extract_track(
     target_size: tuple[int, int] = (800, 600),
     num_waypoints: int = 260,
 ) -> TrackData:
-    """
-    Zero-click AI track extractor:
-    1. Detects FIA/CIK blue/red curbs & grass barriers.
-    2. Segments asphalt candidates via K-Means color clustering in LAB space.
-    3. Scores connected components by closed-loop topology (holes + perimeter)
-       to automatically isolate the race circuit and draw crisp black walls.
-    """
     img = cv2.imread(image_path)
     if img is None:
         raise FileNotFoundError(f"Could not load image: {image_path}")
@@ -167,49 +160,36 @@ def auto_extract_track(
     h, w = img.shape[:2]
     blurred = cv2.bilateralFilter(img, d=9, sigmaColor=50, sigmaSpace=50)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
-    lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
 
-    # 1. Hard barriers: blue runoff aprons, red curbs, and green grass
-    blue_b = cv2.inRange(hsv, (95, 55, 50), (135, 255, 255))
-    red_b = cv2.bitwise_or(cv2.inRange(hsv, (0, 70, 50), (12, 255, 255)), cv2.inRange(hsv, (165, 70, 50), (180, 255, 255)))
-    grass_b = cv2.inRange(hsv, (35, 45, 40), (85, 255, 255))
-    barriers = cv2.dilate(cv2.bitwise_or(blue_b, cv2.bitwise_or(red_b, grass_b)), np.ones((3, 3), np.uint8), iterations=1)
+    # 1. Detect bright FIA/CIK blue runoff aprons & red/white curbs
+    blue_b = cv2.inRange(hsv, (92, 50, 45), (138, 255, 255))
+    red_b = cv2.bitwise_or(cv2.inRange(hsv, (0, 65, 45), (14, 255, 255)), cv2.inRange(hsv, (162, 65, 45), (180, 255, 255)))
+    curbs = cv2.bitwise_or(blue_b, red_b)
+    curbs = cv2.morphologyEx(curbs, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
 
-    # 2. K-Means color quantization (K=4) to separate racing asphalt from infield concrete
-    pixels = lab.reshape((-1, 3)).astype(np.float32)
-    _, labels, _ = cv2.kmeans(pixels, 4, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 15, 1.0), 3, cv2.KMEANS_PP_CENTERS)
-    quant = labels.reshape((h, w))
+    # 2. If painted curbs exist (e.g. Homestead), extract the asphalt ribbon hugging 4..34px from the curbs
+    if np.count_nonzero(curbs) > 1500:
+        inv_curbs = np.where(curbs > 0, 0, 255).astype(np.uint8)
+        dist_to_curb = cv2.distanceTransform(inv_curbs, cv2.DIST_L2, 5)
+        # Keep asphalt within 34px of painted curbs, excluding outer perimeter road
+        ribbon = np.where((dist_to_curb >= 3) & (dist_to_curb <= 34), 255, 0).astype(np.uint8)
+        ribbon[:25, :] = 0; ribbon[-25:, :] = 0; ribbon[:, :35] = 0; ribbon[:, -25:] = 0
+        ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=2)
+        ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+        n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(ribbon)
+        if n_lbl > 1:
+            best_lbl = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+            best_mask = np.where(lbls == best_lbl, 255, 0).astype(np.uint8)
+        else:
+            best_mask = ribbon
+    else:
+        # Fallback for grass-bordered tracks (e.g. Estoril, Silverstone): segment non-green asphalt loop
+        grass = cv2.inRange(hsv, (32, 35, 35), (88, 255, 255))
+        road = cv2.morphologyEx(np.where(grass == 0, 255, 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+        n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(road)
+        best_lbl = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+        best_mask = np.where(lbls == best_lbl, 255, 0).astype(np.uint8)
 
-    best_mask = None
-    best_score = -1.0
-
-    # 3. Evaluate each color cluster & connected region for closed-loop circuit geometry
-    for k in range(4):
-        cand = np.where((quant == k) & (barriers == 0), 255, 0).astype(np.uint8)
-        cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)), iterations=2)
-        cand = cv2.morphologyEx(cand, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
-
-        n_labels, cc_labels, stats, _ = cv2.connectedComponentsWithStats(cand)
-        for lbl in range(1, n_labels):
-            area = stats[lbl, cv2.CC_STAT_AREA]
-            bw, bh = stats[lbl, cv2.CC_STAT_WIDTH], stats[lbl, cv2.CC_STAT_HEIGHT]
-            if area < 5000 or area > (w * h * 0.55) or bw < w * 0.45 or bh < h * 0.45:
-                continue
-            comp = np.where(cc_labels == lbl, 255, 0).astype(np.uint8)
-            contours, hierarchy = cv2.findContours(comp, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
-            has_hole = hierarchy is not None and np.any(hierarchy[0][:, 3] != -1)
-            perim = sum(cv2.arcLength(c, True) for c in contours)
-            # Race tracks are long, thin closed loops (high perimeter^2 / area + interior hole)
-            compactness = (perim ** 2) / (area + 1e-5)
-            score = compactness * (2.5 if has_hole else 0.5)
-            if score > best_score:
-                best_score = score
-                best_mask = comp
-
-    if best_mask is None:
-        raise ValueError("Auto-detector could not isolate a closed track loop; try adjusting image crop.")
-
-    # Smooth centerline & rebuild uniform track ribbon with crisp walls
     centerline = _compute_ordered_centerline(best_mask, num_waypoints)
     clean_mask = np.zeros((h, w), dtype=np.uint8)
     pts_int = centerline.reshape((-1, 1, 2)).astype(np.int32)
