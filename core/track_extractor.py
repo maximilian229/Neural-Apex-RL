@@ -153,6 +153,12 @@ def auto_extract_track(
     target_size: tuple[int, int] = (800, 600),
     num_waypoints: int = 260,
 ) -> TrackData:
+    """
+    AI Track Extractor:
+    1. Isolates the interior circuit region bounded by FIA/CIK blue & red curbs
+       (filling the closed curb envelope so outer access roads are completely ignored).
+    2. Extracts the single largest closed-loop track ribbon and fits a smooth spline.
+    """
     img = cv2.imread(image_path)
     if img is None:
         raise FileNotFoundError(f"Could not load image: {image_path}")
@@ -162,29 +168,31 @@ def auto_extract_track(
     blurred = cv2.bilateralFilter(img, d=9, sigmaColor=50, sigmaSpace=50)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
 
-    # 1. Detect bright FIA/CIK blue runoff aprons & red/white curbs
+    # Detect blue runoff aprons and red/white curbs
     blue_b = cv2.inRange(hsv, (90, 28, 45), (140, 255, 255))
     red_b = cv2.bitwise_or(cv2.inRange(hsv, (0, 40, 45), (15, 255, 255)), cv2.inRange(hsv, (160, 40, 45), (180, 255, 255)))
     curbs = cv2.bitwise_or(blue_b, red_b)
-    curbs = cv2.morphologyEx(curbs, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
+    curbs = cv2.morphologyEx(curbs, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8), iterations=2)
 
-    # 2. If painted curbs exist (e.g. Homestead), extract the asphalt ribbon hugging 4..34px from the curbs
     if np.count_nonzero(curbs) > 1500:
+        # Build convex/concave hull around all track curbs to mask out outer highway & trailers
+        curb_pts = np.column_stack(np.where(curbs > 0))[:, ::-1]  # (x, y)
+        hull = cv2.convexHull(curb_pts)
+        interior_zone = np.zeros((h, w), dtype=np.uint8)
+        cv2.fillConvexPoly(interior_zone, hull, 255)
+        # Erode slightly so the outer perimeter road outside the red/blue border is excluded
+        interior_zone = cv2.erode(interior_zone, np.ones((19, 19), np.uint8), iterations=1)
+
         inv_curbs = np.where(curbs > 0, 0, 255).astype(np.uint8)
         dist_to_curb = cv2.distanceTransform(inv_curbs, cv2.DIST_L2, 5)
-        # Keep asphalt within 34px of painted curbs, excluding outer perimeter road
-        ribbon = np.where((dist_to_curb >= 3) & (dist_to_curb <= 36), 255, 0).astype(np.uint8)
-        ribbon[:32, :] = 0; ribbon[-22:, :] = 0; ribbon[:, :85] = 0; ribbon[:, -35:] = 0
-        ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=2)
+        ribbon = np.where((dist_to_curb >= 2) & (dist_to_curb <= 34) & (interior_zone > 0), 255, 0).astype(np.uint8)
+        ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)), iterations=2)
         ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+
         n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(ribbon)
-        if n_lbl > 1:
-            best_lbl = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
-            best_mask = np.where(lbls == best_lbl, 255, 0).astype(np.uint8)
-        else:
-            best_mask = ribbon
+        best_lbl = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+        best_mask = np.where(lbls == best_lbl, 255, 0).astype(np.uint8)
     else:
-        # Fallback for grass-bordered tracks (e.g. Estoril, Silverstone): segment non-green asphalt loop
         grass = cv2.inRange(hsv, (32, 35, 35), (88, 255, 255))
         road = cv2.morphologyEx(np.where(grass == 0, 255, 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
         n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(road)
@@ -194,7 +202,7 @@ def auto_extract_track(
     centerline = _compute_ordered_centerline(best_mask, num_waypoints)
     clean_mask = np.zeros((h, w), dtype=np.uint8)
     pts_int = centerline.reshape((-1, 1, 2)).astype(np.int32)
-    cv2.polylines(clean_mask, [pts_int], True, 255, 32, cv2.LINE_AA)
+    cv2.polylines(clean_mask, [pts_int], True, 255, 30, cv2.LINE_AA)
     clean_mask = np.where(clean_mask > 127, 255, 0).astype(np.uint8)
 
     start_pos = (float(centerline[0, 0]), float(centerline[0, 1]))
