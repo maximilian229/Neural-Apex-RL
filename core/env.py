@@ -57,7 +57,7 @@ class RaceTrackEnv:
         lateral_grip = 0.42  # high kart tire grip, breaks loose only on aggressive hairpin entry
 
         self.vx += pedal * accel - drag * self.vx
-        self.vx = float(np.clip(self.vx, 0.0, max_speed))
+        self.vx = float(np.clip(self.vx, 1.8, max_speed))
 
         # Direct 1:1 kart steering (minimal steering lag, tight hairpin rotation)
         speed_factor = np.clip(self.vx / 2.2, 0.0, 1.15)

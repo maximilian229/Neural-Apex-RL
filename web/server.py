@@ -17,8 +17,9 @@ state = {
     "lap_history": [],
 }
 
-if os.path.exists("checkpoints/stage1_general.pt"):
-    state["model"].load_state_dict(torch.load("checkpoints/stage1_general.pt", map_location="cpu"))
+w_path = "checkpoints/stage2_custom.pt" if os.path.exists("checkpoints/stage2_custom.pt") else "checkpoints/stage1_general.pt"
+if os.path.exists(w_path):
+    state["model"].load_state_dict(torch.load(w_path, map_location="cpu"))
 
 def _mask_to_b64(mask: np.ndarray) -> str:
     vis = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGRA)
