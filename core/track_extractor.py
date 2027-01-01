@@ -14,27 +14,46 @@ class TrackData:
 def extract_from_satellite(
     image_path: str,
     seed_xy: tuple[int, int] | None = None,
-    color_tol: int = 28,
+    color_tol: int = 16,
     target_size: tuple[int, int] = (800, 600),
-    num_waypoints: int = 200,
+    num_waypoints: int = 240,
 ) -> TrackData:
     img = cv2.imread(image_path)
     if img is None:
         raise FileNotFoundError(f"Could not load image: {image_path}")
+
     img = cv2.resize(img, target_size, interpolation=cv2.INTER_AREA)
     h, w = img.shape[:2]
-    blurred = cv2.bilateralFilter(img, d=9, sigmaColor=50, sigmaSpace=50)
+    if seed_xy is None:
+        raise ValueError("seed_xy is required")
+
+    blurred = cv2.bilateralFilter(img, d=7, sigmaColor=40, sigmaSpace=40)
+    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
     lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
 
-    if seed_xy is None:
-        raise ValueError("Please provide seed_xy coordinates.")
+    # Detect painted FIA/CIK blue runoff aprons, red/white curbs, and green grass as hard barriers
+    blue_barrier = cv2.inRange(hsv, (95, 55, 50), (135, 255, 255))
+    red_barrier1 = cv2.inRange(hsv, (0, 70, 50), (12, 255, 255))
+    red_barrier2 = cv2.inRange(hsv, (165, 70, 50), (180, 255, 255))
+    grass_barrier = cv2.inRange(hsv, (35, 45, 40), (85, 255, 255))
 
+    barriers = cv2.bitwise_or(blue_barrier, cv2.bitwise_or(red_barrier1, red_barrier2))
+    barriers = cv2.bitwise_or(barriers, grass_barrier)
+    barriers = cv2.dilate(barriers, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
+
+    # Pre-seed floodFill mask with barriers so floodFill cannot cross blue/red curbs
     ff_mask = np.zeros((h + 2, w + 2), np.uint8)
-    flags = 4 | (255 << 8) | cv2.FLOODFILL_MASK_ONLY | cv2.FLOODFILL_FIXED_RANGE
-    cv2.floodFill(lab, ff_mask, seed_xy, 255, (color_tol, color_tol, color_tol), (color_tol, color_tol, color_tol), flags)
-    raw_mask = ff_mask[1:-1, 1:-1]
+    ff_mask[1:-1, 1:-1] = np.where(barriers > 0, 1, 0).astype(np.uint8)
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    sx, sy = int(np.clip(seed_xy[0], 0, w - 1)), int(np.clip(seed_xy[1], 0, h - 1))
+    ff_mask[sy + 1, sx + 1] = 0
+
+    flags = 4 | (255 << 8) | cv2.FLOODFILL_MASK_ONLY | cv2.FLOODFILL_FIXED_RANGE
+    cv2.floodFill(lab, ff_mask, (sx, sy), 255, (color_tol, color_tol, color_tol), (color_tol, color_tol, color_tol), flags)
+
+    raw_mask = np.where(ff_mask[1:-1, 1:-1] == 255, 255, 0).astype(np.uint8)
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     clean_mask = cv2.morphologyEx(raw_mask, cv2.MORPH_CLOSE, kernel, iterations=2)
     clean_mask = cv2.morphologyEx(clean_mask, cv2.MORPH_OPEN, kernel, iterations=1)
 
@@ -53,16 +72,16 @@ def extract_from_satellite(
 def generate_procedural_track(
     seed: int | None = None,
     target_size: tuple[int, int] = (800, 600),
-    track_width: int = 58,
-    num_waypoints: int = 200,
+    track_width: int = 38,
+    num_waypoints: int = 240,
 ) -> TrackData:
     rng = np.random.default_rng(seed)
     w, h = target_size
     cx, cy = w / 2.0, h / 2.0
-    num_ctrl = 12
+    num_ctrl = 14
     angles = np.linspace(0, 2 * np.pi, num_ctrl, endpoint=False)
-    radii_x = rng.uniform(0.24 * w, 0.42 * w, size=num_ctrl)
-    radii_y = rng.uniform(0.24 * h, 0.42 * h, size=num_ctrl)
+    radii_x = rng.uniform(0.22 * w, 0.42 * w, size=num_ctrl)
+    radii_y = rng.uniform(0.22 * h, 0.42 * h, size=num_ctrl)
     pts_x = cx + radii_x * np.cos(angles)
     pts_y = cy + radii_y * np.sin(angles)
 
@@ -99,9 +118,9 @@ def _compute_ordered_centerline(mask: np.ndarray, num_waypoints: int) -> np.ndar
         visited[nxt] = True
         ordered.append(pts[nxt])
     ordered_arr = np.array(ordered, dtype=np.float32)
-    step = max(1, len(ordered_arr) // 60)
+    step = max(1, len(ordered_arr) // 80)
     sub = ordered_arr[::step]
-    tck, _ = splprep([sub[:, 0], sub[:, 1]], s=15.0, per=True)
+    tck, _ = splprep([sub[:, 0], sub[:, 1]], s=10.0, per=True)
     u_fine = np.linspace(0, 1, num_waypoints, endpoint=False)
     sx, sy = splev(u_fine, tck)
     return np.stack([sx, sy], axis=1).astype(np.float32)
