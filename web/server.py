@@ -164,7 +164,7 @@ async def sim_ws(ws: WebSocket):
                 trail = []
             await ws.send_text(json.dumps({
                 "x": env.x, "y": env.y, "heading": env.heading,
-                "speed": info.get("speed", 0.0), "lidar": env._cast_lidar().tolist(),
+                "speed": info.get("speed", 0.0), "steer": info.get("steer", 0.0), "pedal": info.get("pedal", 0.0), "lat_g": round(abs(env.vx * env.angular_vel) * 2.15, 2), "lidar": env._cast_lidar().tolist(),
                 "trail": trail, "lap_steps": env.lap_steps,
                 "best_lap": state["best_lap"], "lap_history": state["lap_history"][-20:],
                 "mode": mode,

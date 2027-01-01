@@ -63,6 +63,13 @@
       <div class="stat"><span>AI Scaled Lap:</span><span class="val" id="aiSec">--</span></div>
       <div class="stat"><span>Delta to P1:</span><span class="val" id="aiDelta">--</span></div>
     </div>
+    <div class="card" style="gap:6px;">
+      <label>Physics Realism Inspector</label>
+      <div class="stat"><span>Real Speed:</span><span class="val" id="kmhStat">0 km/h</span></div>
+      <div class="stat"><span>Cornering Load:</span><span class="val" id="gStat">0.00 G</span></div>
+      <div class="stat"><span>Throttle:</span><span class="val" style="color:#22c55e" id="thrStat">0%</span></div>
+      <div class="stat"><span>Brake:</span><span class="val" style="color:#ef4444" id="brkStat">0%</span></div>
+    </div>
   </div>
   <script>
     const canvas = document.getElementById("simCanvas"), ctx = canvas.getContext("2d");
@@ -126,6 +133,13 @@
       const d = JSON.parse(ev.data);
       document.getElementById("mStat").innerText = d.mode.toUpperCase();
       document.getElementById("spdStat").innerText = d.speed.toFixed(1);
+      document.getElementById("kmhStat").innerText = Math.round((d.speed / 9.2) * 116) + " km/h";
+      const g = d.lat_g ?? 0;
+      const gEl = document.getElementById("gStat");
+      gEl.innerText = g.toFixed(2) + " G" + (g > 2.6 ? " (High)" : " (Real)");
+      gEl.style.color = g > 2.6 ? "#f59e0b" : "#22c55e";
+                                                                                                     round(ped * 100) : 0) + "%";
+      document.getElementById("brkStat").innerText = (ped < 0 ? Math.round(-ped * 100) : 0) + "%";
       document.getElementById("curLap").innerText = d.lap_steps;
       document.getElementById("bestLap").innerText = d.best_lap ?? "--";
       const real = [{n:"R. Morgado (X30 Sr)",t:47.78},{n:"D. Malukas (ROK GP)",t:47.92},{n:"J. Norberg (X30 Sr)",t:48.01},{n:"M. Esterson (Rotax)",t:48.24},{n:"L. Foster (X30 Jr)",t:48.55},{n:"Club Pro (LO206)",t:51.40},{n:"Rental Record (RX8)",t:54.65}];
