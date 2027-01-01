@@ -21,30 +21,17 @@ def extract_from_satellite(
     img = cv2.imread(image_path)
     if img is None:
         raise FileNotFoundError(f"Could not load image: {image_path}")
-
     img = cv2.resize(img, target_size, interpolation=cv2.INTER_AREA)
     h, w = img.shape[:2]
-
     blurred = cv2.bilateralFilter(img, d=9, sigmaColor=50, sigmaSpace=50)
     lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
 
     if seed_xy is None:
-        clicked = []
-
-        def on_mouse(event, x, y, flags, param):
-            if event == cv2.EVENT_LBUTTONDOWN:
-                clicked.append((x, y))
-                cv2.destroyAllWindows()
-
-        cv2.imshow("Click on the Race Track Asphalt", img)
-        cv2.setMouseCallback(        cv2.setMouseCallback(    , on        cv2.setMouseCallback(          if not clicked:
-            raise ValueError("No seed point selected on the track.")
-        seed_xy = clicked[0]
+        raise ValueError("Please provide seed_xy coordinates.")
 
     ff_mask = np.zeros((h + 2, w + 2), np.uint8)
     flags = 4 | (255 << 8) | cv2.FLOODFILL_MASK_ONLY | cv2.FLOODFILL_FIXED_RANGE
-                             k, seed_xy, 255, (                             k,), (color_tol, color_tol, color_tol), flags)
-
+    cv2.floodFill(lab, ff_mask, seed_xy, 255, (color_tol, color_tol, color_tol), (color_tol, color_tol, color_tol), flags)
     raw_mask = ff_mask[1:-1, 1:-1]
 
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
@@ -54,8 +41,13 @@ def extract_from_satellite(
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(clean_mask)
     if num_labels > 1:
         largest_label = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
-        cl        cl        cl        cl       _lab        cl        cl        cl        cl       _lab     ord        cl        cl        cl        cl       _lab        cl        cl        cl        cl       _lab     ord        cce        cl        cl        cl        cl       _lab        cl     erl        cl        cl      = float(np.arctan2(dy, dx))
+        clean_mask = np.where(labels == largest_label, 255, 0).astype(np.uint8)
 
+    centerline = _compute_ordered_centerline(clean_mask, num_waypoints)
+    start_pos = (float(centerline[0, 0]), float(centerline[0, 1]))
+    dx = centerline[1, 0] - centerline[0, 0]
+    dy = centerline[1, 1] - centerline[0, 1]
+    start_angle = float(np.arctan2(dy, dx))
     return TrackData(clean_mask, centerline, start_pos, start_angle)
 
 def generate_procedural_track(
@@ -64,9 +56,15 @@ def generate_procedural_track(
     track_width: int = 58,
     num_waypoints: int = 200,
 ) -> TrackData:
-    rng = np.ra    rng = np.ra    rng = np.ra    rng = np.ra    rng = np.ra    .0    rng = np.ra    rng = np.ra    rng = np.ra    rng = np.ra    rng = np.ra    .dpoint=False)
+    rng = np.random.default_rng(seed)
+    w, h = target_size
+    cx, cy = w / 2.0, h / 2.0
+    num_ctrl = 12
+    angles = np.linspace(0, 2 * np.pi, num_ctrl, endpoint=False)
     radii_x = rng.uniform(0.24 * w, 0.42 * w, size=num_ctrl)
-    radii_y =    radii_y =    radii_y =    radii_y =    radii_y =    radii_y =    radii_ynp.c    radii_y =    radi= cy + radii_y * np.sin(angles)
+    radii_y = rng.uniform(0.24 * h, 0.42 * h, size=num_ctrl)
+    pts_x = cx + radii_x * np.cos(angles)
+    pts_y = cy + radii_y * np.sin(angles)
 
     tck, _ = splprep([pts_x, pts_y], s=0, per=True)
     u_fine = np.linspace(0, 1, num_waypoints, endpoint=False)
@@ -79,19 +77,20 @@ def generate_procedural_track(
     mask = np.where(mask > 127, 255, 0).astype(np.uint8)
 
     start_pos = (float(centerline[0, 0]), float(centerline[0, 1]))
-    star    star    star    star    star    star    - c    star    star    star ne[1, 0] - centerline[0, 0]))
-               kData(mask, centerline, start_pos, start_angle)
+    start_angle = float(np.arctan2(centerline[1, 1] - centerline[0, 1], centerline[1, 0] - centerline[0, 0]))
+    return TrackData(mask, centerline, start_pos, start_angle)
 
 def _compute_ordered_centerline(mask: np.ndarray, num_waypoints: int) -> np.ndarray:
-    skel = skeletonize(mask > 0).astype(np.u    skel = skeletonize(mask > 0).astype(np.u    skel = skel        raise ValueError("Extracted track mask is too thin or fragmented to form a loop.")
-
+    skel = skeletonize(mask > 0).astype(np.uint8)
+    ys, xs = np.where(skel > 0)
+    if len(xs) < 20:
+        raise ValueError("Extracted track mask is too thin or fragmented to form a loop.")
     pts = np.stack([xs, ys], axis=1).astype(np.float32)
-
     visited = np.zeros(len(pts), dtype=bool)
     ordered = [pts[0]]
     visited[0] = True
-
-    for _ in range(len(    for _ in range(len(    forred[-1]
+    for _ in range(len(pts) - 1):
+        curr = ordered[-1]
         dists = np.sum((pts - curr) ** 2, axis=1)
         dists[visited] = np.inf
         nxt = int(np.argmin(dists))
@@ -99,8 +98,10 @@ def _compute_ordered_centerline(mask: np.ndarray, num_waypoints: int) -> np.ndar
             break
         visited[nxt] = True
         ordered.append(pts[nxt])
-
-    order    order    order    order    order    order    orde = max(1, len(ordered_arr) // 60)
+    ordered_arr = np.array(ordered, dtype=np.float32)
+    step = max(1, len(ordered_arr) // 60)
     sub = ordered_arr[::step]
     tck, _ = splprep([sub[:, 0], sub[:, 1]], s=15.0, per=True)
-    u_fine = np.linspace(0, 1, num_waypoints, endpoint=    u_fine = np.linspace(0, 1, num_waypoints, endpoint=    u_x, sy], axis=1).astype(np.float32)
+    u_fine = np.linspace(0, 1, num_waypoints, endpoint=False)
+    sx, sy = splev(u_fine, tck)
+    return np.stack([sx, sy], axis=1).astype(np.float32)

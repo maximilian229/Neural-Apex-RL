@@ -1,7 +1,6 @@
 import numpy as np
 from core.track_extractor import TrackData
 
-
 class RaceTrackEnv:
     NUM_RAYS = 11
     MAX_RAY_DIST = 220.0
@@ -40,21 +39,34 @@ class RaceTrackEnv:
         self.steps = 0
         self.current_wp = 0
         self.total_progress = 0
-        self.l        self.l        self.l        self.l        self          self.l        self.l        selff,        self.l        self.l        self.l        self.l       -1.0        self.l        self.l        self.l        self.1.0)        self.l        self.l        self.l        self.l        self          se drag = 0.022
+        self.lap_steps = 0
+        self.best_lap_steps = None
+        return self._get_obs()
+
+    def step(self, action: np.ndarray):
+        steer = float(np.clip(action[0], -1.0, 1.0))
+        pedal = float(np.clip(action[1], -1.0, 1.0))
+
+        max_speed = 11.5
+        accel = 0.42 if pedal >= 0 else 0.65
+        drag = 0.022
         lateral_grip = 0.24
 
         self.vx += pedal * accel - drag * self.vx
-        self.vx = float(np.clip(self.vx, 0.0, max_sp        self.vx = float(np.clip(self.vx, 0.0, max_sp 0.0, 1.2)
+        self.vx = float(np.clip(self.vx, 0.0, max_speed))
+
+        speed_factor = np.clip(self.vx / 3.5, 0.0, 1.2)
         target_ang_vel = steer * 0.085 * speed_factor
-        self.angular_vel = 0.65 * self.angular_v        self.angular_vel = 0.65 * self.angular_v       .heading + self.angular_vel) % (2 * np.pi)
+        self.angular_vel = 0.65 * self.angular_vel + 0.35 * target_ang_vel
+        self.heading = (self.heading + self.angular_vel) % (2 * np.pi)
 
         centrifugal = self.vx * self.angular_vel * 0.85
         self.vy = (self.vy + centrifugal) * (1.0 - lateral_grip)
 
-                           .heading)
+        cos_h = np.cos(self.heading)
         sin_h = np.sin(self.heading)
         self.x += self.vx * cos_h - self.vy * sin_h
-        self.y +=        self.y +=        selfcos_h
+        self.y += self.vx * sin_h + self.vy * cos_h
 
         self.steps += 1
         self.lap_steps += 1
@@ -83,33 +95,63 @@ class RaceTrackEnv:
         lap_completed = False
 
         if delta_wp > 0:
-                                                                                                  lf                                                  _wp < self.num_waypoints * 0.2:
+            self.total_progress += delta_wp
+            reward += 0.6 * delta_wp
+            if self.current_wp > self.num_waypoints * 0.8 and nearest_wp < self.num_waypoints * 0.2:
                 lap_completed = True
-                if self.best_lap_steps is N                steps < self.best_lap_steps:
-                    self.best_lap_steps = self.lap_ste                    self.best_lap_s                        self.best_lap_steps = self.current_               
+                if self.best_lap_steps is None or self.lap_steps < self.best_lap_steps:
+                    self.best_lap_steps = self.lap_steps
+                reward += 15.0
+                self.lap_steps = 0
+            self.current_wp = nearest_wp
 
-                                   f.                                   f.                                   f.                                   f.               reward -= 0.01 * abs(steer - self.prev_steer)
+        tangent = self.tangents[self.current_wp]
+        alignment = cos_h * tangent[0] + sin_h * tangent[1]
+        reward += 0.04 * self.vx * alignment
+
+        reward -= 0.01 * abs(steer - self.prev_steer)
         self.prev_steer = steer
 
-        done = self.steps        done = self.steps        done = st_obs()
+        done = self.steps >= self.max_steps
+        obs = self._get_obs()
         info = {
             "crashed": False,
             "lap_completed": lap_completed,
-            "lap_time"            "lap_time"            "lap_tiess": self.total_progress,
+            "lap_time": self.best_lap_steps,
+            "progress": self.total_progress,
             "speed": self.vx,
-            "speed": seee            "speed": seee            "speed": seee            "speed": seee            "speed": seee            "speed": seee            "speed": seee            "speed": seeeS
+            "steer": steer,
+            "pedal": pedal,
+        }
+        return obs, float(reward), done, info
+
+    def _cast_lidar(self) -> np.ndarray:
+        angles = self.heading + self.RAY_ANGLES
         cos_a = np.cos(angles)[:, None]
         sin_a = np.sin(angles)[:, None]
 
-        xs = np.round(self.x + cos_a * self.ray_s        xs = np.round(self.x + cos_a * self.ray_s        xs = np.round(self.x + cos_a * self.ray_s        xs = np.round(self.x + cos_a * self.ray_s        xs = .track.width) | (ys < 0) | (ys >= self.track.height)
+        xs = np.round(self.x + cos_a * self.ray_steps[None, :]).astype(np.int32)
+        ys = np.round(self.y + sin_a * self.ray_steps[None, :]).astype(np.int32)
+
+        out_of_bounds = (xs < 0) | (xs >= self.track.width) | (ys < 0) | (ys >= self.track.height)
         xs_clamped = np.clip(xs, 0, self.track.width - 1)
         ys_clamped = np.clip(ys, 0, self.track.height - 1)
 
-        hits = out_of_bounds | (self.track.mask[ys_clamped, xs_clamped] == 0        hits = out_of_bounds | (self.track.mask[ys_clamped, xs_clamped] ax        hits =         dists = np.where(any_hit        hits = out_of_bounds | (self.trac_RA        hits = out_of_bounds | (self.track.mask[ys_clamped, xs_clamped] == 0        hitsself) -> np.ndarray:
+        hits = out_of_bounds | (self.track.mask[ys_clamped, xs_clamped] == 0)
+        any_hit = np.any(hits, axis=1)
+        first_hit_idx = np.argmax(hits, axis=1)
+        dists = np.where(any_hit, self.ray_steps[first_hit_idx], self.MAX_RAY_DIST)
+        return (dists / self.MAX_RAY_DIST).astype(np.float32)
+
+    def _get_obs(self) -> np.ndarray:
         lidar = self._cast_lidar()
         telemetry = np.array(
             [
                 self.vx / 11.5,
                 self.vy / 5.0,
                 self.angular_vel / 0.1,
-                self.prev_steer                self.prev_steer    np.fl                self.prev_steer      ncatenate([lidar, telemetry], axis=0)
+                self.prev_steer,
+            ],
+            dtype=np.float32,
+        )
+        return np.concatenate([lidar, telemetry], axis=0)

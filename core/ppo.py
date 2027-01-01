@@ -3,12 +3,10 @@ import torch
 import torch.nn as nn
 from torch.distributions import Normal
 
-
 def _layer_init(layer: nn.Linear, std: float = np.sqrt(2), bias_const: float = 0.0) -> nn.Linear:
     nn.init.orthogonal_(layer.weight, std)
     nn.init.constant_(layer.bias, bias_const)
     return layer
-
 
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int = 15, action_dim: int = 2, hidden_dim: int = 128):
@@ -25,30 +23,55 @@ class ActorCritic(nn.Module):
 
     def forward(self, obs: torch.Tensor) -> tuple[Normal, torch.Tensor]:
         features = self.backbone(obs)
-                             f.actor_mean(features))
-        log_std = torch.clamp(self        log_std = torch.clamp(self  td = torch.exp(log_std).expand_as(mean)
+        mean = torch.tanh(self.actor_mean(features))
+        log_std = torch.clamp(self.actor_log_std, -2.5, 0.5)
+        std = torch.exp(log_std).expand_as(mean)
         dist = Normal(mean, std)
-        value = self.critic(fe        value = self.critic(fe        valva        value = self.critic(fe        value obs: np.ndarray, dete        value = self.critic(tuple[np.ndarray, float, float]:
+        value = self.critic(features).squeeze(-1)
+        return dist, value
+
+    @torch.no_grad()
+    def act(self, obs: np.ndarray, deterministic: bool = False) -> tuple[np.ndarray, float, float]:
         device = next(self.parameters()).device
-                                obs, dtype=torch.float32, device=device).unsqueeze(0)
+        obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
         dist, value = self.forward(obs_t)
         action = dist.mean if deterministic else dist.sample()
         action_clipped = torch.clamp(action, -1.0, 1.0)
-        action_clipped = torch.clamp(action, -1.0, 1.0)
-mple()
-e=device).unsqueez         action_clipped.squeeze(0).cpu().numpy(),
-            float(log_            float(log_            float(log_            float(log_ val            float(log_            float(log_            float(log_       ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        log_prob = dist.log_prob(action_clipped).sum(dim=-1)
+        return (
+            action_clipped.squeeze(0).cpu().numpy(),
+            float(log_prob.item()),
+            float(value.item()),
+        )
+
+    def evaluate_actions(
+        self, obs: torch.Tensor, actions: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         dist, values = self.forward(obs)
         log_probs = dist.log_prob(actions).sum(dim=-1)
         entropy = dist.entropy().sum(dim=-1)
-        return log_probs, entropy, valu        return log_probs, entropy, valu        return log_probs, entropy, valu        return log_probs, entropy, valu        return log_probs, entropy, valu        return log_probs, entropy, valp.float32)
-        self.actions = np.zeros((capacity,        self.actions = np.zeros((capacity,        self.actions = np.zeros((capacityp.float32)
-        self.rewards = np.zeros(ca        self.rewards = np.zeros(ca        self.rewards = npacity, dtype=np.float32)
+        return log_probs, entropy, values
+
+class RolloutBuffer:
+    def __init__(self, capacity: int, obs_dim: int = 15, action_dim: int = 2):
+        self.capacity = capacity
+        self.obs = np.zeros((capacity, obs_dim), dtype=np.float32)
+        self.actions = np.zeros((capacity, action_dim), dtype=np.float32)
+        self.log_probs = np.zeros(capacity, dtype=np.float32)
+        self.rewards = np.zeros(capacity, dtype=np.float32)
+        self.dones = np.zeros(capacity, dtype=np.float32)
         self.values = np.zeros(capacity, dtype=np.float32)
-        self.advantages = np.zeros(capa        self.advantages = np.zeros(capa        self.advantages =, dt        self.advantages = np.zeros(capa        self.advantages = np.zeros(capa        self.advantages =, dt        self.advantages = np.zeros(capa        self.advantages = np.zeros(capa        self.advantages =, dt  = action
+        self.advantages = np.zeros(capacity, dtype=np.float32)
+        self.returns = np.zeros(capacity, dtype=np.float32)
+        self.ptr = 0
+
+    def add(self, obs: np.ndarray, action: np.ndarray, log_prob: float, reward: float, done: bool, value: float):
+        self.obs[self.ptr] = obs
+        self.actions[self.ptr] = action
         self.log_probs[self.ptr] = log_prob
         self.rewards[self.ptr] = reward
-                                                   self.values[self.ptr] = value
+        self.dones[self.ptr] = float(done)
+        self.values[self.ptr] = value
         self.ptr += 1
 
     def compute_gae(self, last_value: float, gamma: float = 0.99, gae_lambda: float = 0.95):
@@ -57,11 +80,12 @@ e=device).unsqueez         action_clipped.squeeze(0).cpu().numpy(),
             next_non_terminal = 1.0 - self.dones[t]
             next_val = last_value if t == self.ptr - 1 else self.values[t + 1]
             delta = self.rewards[t] + gamma * next_val * next_non_terminal - self.values[t]
-            gae = delta + gamma * gae_lambda * next_non_terminal *             gae = delta + gamma * gae_lambda * next_non_turns[: self.ptr] = self.advantages[: self.ptr] + self.values[: self.ptr]
+            gae = delta + gamma * gae_lambda * next_non_terminal * gae
+            self.advantages[t] = gae
+        self.returns[: self.ptr] = self.advantages[: self.ptr] + self.values[: self.ptr]
 
     def reset(self):
         self.ptr = 0
-
 
 class PPOTrainer:
     def __init__(
@@ -71,7 +95,8 @@ class PPOTrainer:
         clip_eps: float = 0.2,
         vf_coef: float = 0.5,
         ent_coef: float = 0.01,
-        update_epoc        update_epoc        update_epoc    ,
+        update_epochs: int = 8,
+        batch_size: int = 128,
         max_grad_norm: float = 0.5,
         device: str | None = None,
     ):
@@ -95,9 +120,10 @@ class PPOTrainer:
 
     def update(self, buffer: RolloutBuffer) -> dict[str, float]:
         n = buffer.ptr
-        o        o   .as_tensor(buffer.obs[:n], dty        o        o   .ae=self.device)
-        act_t = tor        act_t = tor       s[:n], dtype=torch.float32, device=self.device)
-        old_log_probs_t = torch.as_tensor(buffer.log_probs[:n], dtype=torch.float32, de        old_log_probs_t = torch.a torch.as_tensor(buffer.advantages[:n], dtype=torch.float32, device=self.device)
+        obs_t = torch.as_tensor(buffer.obs[:n], dtype=torch.float32, device=self.device)
+        act_t = torch.as_tensor(buffer.actions[:n], dtype=torch.float32, device=self.device)
+        old_log_probs_t = torch.as_tensor(buffer.log_probs[:n], dtype=torch.float32, device=self.device)
+        adv_t = torch.as_tensor(buffer.advantages[:n], dtype=torch.float32, device=self.device)
         ret_t = torch.as_tensor(buffer.returns[:n], dtype=torch.float32, device=self.device)
 
         adv_t = (adv_t - adv_t.mean()) / (adv_t.std() + 1e-8)
@@ -108,10 +134,15 @@ class PPOTrainer:
         updates = 0
 
         indices = np.arange(n)
-        for _ in range(self.update_epoc        for _ in range(self.updfle(indices)
+        for _ in range(self.update_epochs):
+            np.random.shuffle(indices)
             for start in range(0, n, self.batch_size):
                 mb_idx = indices[start : start + self.batch_size]
-                new_log_probs, entropy, values = self.mo                new_log_probs, entropy, values = self.mo            ratio = torch.exp(ne                new_log_probs, entropy, values = self.mo                new_log_probs,               surr2 = torch.clamp(ratio, 1.0 - self.clip_eps, 1.0 + self.clip_eps) * adv_t[mb_idx]
+                new_log_probs, entropy, values = self.model.evaluate_actions(obs_t[mb_idx], act_t[mb_idx])
+
+                ratio = torch.exp(new_log_probs - old_log_probs_t[mb_idx])
+                surr1 = ratio * adv_t[mb_idx]
+                surr2 = torch.clamp(ratio, 1.0 - self.clip_eps, 1.0 + self.clip_eps) * adv_t[mb_idx]
                 pg_loss = -torch.min(surr1, surr2).mean()
 
                 vf_loss = 0.5 * ((values - ret_t[mb_idx]) ** 2).mean()
@@ -121,7 +152,8 @@ class PPOTrainer:
 
                 self.optimizer.zero_grad()
                 loss.backward()
-                nn.uti                nn.uti .mode                nn.uti    ra                nn.uti  self.optimizer.step()
+                nn.utils.clip_grad_norm_(self.model.parameters(), self.max_grad_norm)
+                self.optimizer.step()
 
                 total_pg_loss += float(pg_loss.item())
                 total_vf_loss += float(vf_loss.item())
