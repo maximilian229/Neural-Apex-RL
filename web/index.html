@@ -47,7 +47,8 @@
       <div class="stat"><span>Speed:</span><span class="val" id="spdStat">0.0</span></div>
       <div class="stat"><span>Current Lap:</span><span class="val" id="curLap">0</span></div>
       <div class="stat"><span>Best Lap:</span><span class="val" id="bestLap">--</span></div>
-      <div class="stat"><span>Laps Done:</span><span class="val" id="lapCount">0</span></div>
+            <div class="stat"><span>Laps Done:</span><span class="val" id="lapCount">0</span></div>
+      <canvas id="lapChart" width="275" height="90" style="margin-top:6px; background:#0b0f19; border-radius:6px;"></canvas>
     </div>
   </div>
   <div class="main">
@@ -119,6 +120,18 @@
       document.getElementById("curLap").innerText = d.lap_steps;
       document.getElementById("bestLap").innerText = d.best_lap ?? "--";
       document.getElementById("lapCount").innerText = d.lap_history.length;
+      if (d.lap_history.length > 0) {
+        const lc = document.getElementById("lapChart"), lctx = lc.getContext("2d");
+        lctx.clearRect(0, 0, 275, 90);
+        const maxL = Math.max(...d.lap_history) + 10, minL = Math.min(...d.lap_history) - 10;
+        lctx.strokeStyle = "#22c55e"; lctx.lineWidth = 2; lctx.beginPath();
+        d.lap_history.forEach((v, idx) => {
+          const x = (idx / Math.max(1, d.lap_history.length - 1)) * 255 + 10;
+          const y = 80 - ((v - minL) / Math.max(1, maxL - minL)) * 70;
+          if (idx === 0) lctx.moveTo(x, y); else lctx.lineTo(x, y);
+        });
+        lctx.stroke();
+      }
       ctx.clearRect(0, 0, 800, 600);
       if (satImg) { ctx.globalAlpha = 0.75; ctx.drawImage(satImg, 0, 0, 800, 600); ctx.globalAlpha = 0.25; if (maskImg) ctx.drawImage(maskImg, 0, 0, 800, 600); ctx.globalAlpha = 1.0; }
       else if (maskImg) { ctx.drawImage(maskImg, 0, 0, 800, 600); }

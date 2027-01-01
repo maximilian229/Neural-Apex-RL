@@ -70,7 +70,12 @@ async def trace_track(file: UploadFile = File(...), waypoints: str = Form(...), 
     raw = await file.read()
     path = "tracks/uploaded_map.png"
     open(path, "wb").write(raw)
-    img_resized = cv2.resize(cv2.imread(path), (800, 600), interpolation=cv2.INTER_AREA)
+    raw_img = cv2.imread(path)
+    ih, iw = raw_img.shape[:2]
+    sc = min(760 / iw, 560 / ih)
+    nw, nh = int(iw * sc), int(ih * sc)
+    img_resized = np.full((600, 800, 3), 255, dtype=np.uint8)
+    img_resized[(600 - nh)//2:(600 - nh)//2 + nh, (800 - nw)//2:(800 - nw)//2 + nw] = cv2.resize(raw_img, (nw, nh), interpolation=cv2.INTER_AREA)
     _, sat_buf = cv2.imencode(".png", img_resized)
     state["track_image_b64"] = "data:image/png;base64," + base64.b64encode(sat_buf).decode("utf-8")
     state["track"] = build_track_from_waypoints, auto_extract_track(json.loads(waypoints), track_width=track_width)
@@ -84,7 +89,12 @@ async def auto_extract(file: UploadFile = File(...)):
     raw = await file.read()
     path = "tracks/uploaded_map.png"
     open(path, "wb").write(raw)
-    img_resized = cv2.resize(cv2.imread(path), (800, 600), interpolation=cv2.INTER_AREA)
+    raw_img = cv2.imread(path)
+    ih, iw = raw_img.shape[:2]
+    sc = min(760 / iw, 560 / ih)
+    nw, nh = int(iw * sc), int(ih * sc)
+    img_resized = np.full((600, 800, 3), 255, dtype=np.uint8)
+    img_resized[(600 - nh)//2:(600 - nh)//2 + nh, (800 - nw)//2:(800 - nw)//2 + nw] = cv2.resize(raw_img, (nw, nh), interpolation=cv2.INTER_AREA)
     _, sat_buf = cv2.imencode(".png", img_resized)
     state["track_image_b64"] = "data:image/png;base64," + base64.b64encode(sat_buf).decode("utf-8")
     state["track"] = auto_extract_track(path, target_size=(800, 600))
