@@ -1,0 +1,8 @@
+torch
+numpy
+opencv-python
+scipy
+scikit-image
+fastapi
+uvicorn
+python-multipart
