@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Neural Apex RL — Autonomous Racing Studio</title>
+  <style>
+    body { margin: 0; background: #0b0f19; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; height: 100vh; }
+    .sidebar { width: 320px; background: #111827; padding: 20px; border-right: 1px solid #1f2937; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+    h1 { font-size: 18px; margin: 0; color: #38bdf8; }
+    .card { background: #1f2937; padding: 12px; border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
+    label { font-size: 12px; color: #94a3b8; }
+    button { background: #2563eb; color: white; border: none; padding: 9px 12px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+    button:hover { background: #1d4ed8; }
+    button.green { background: #16a34a; }
+    button.amber { background: #d97706; }
+    .stat { display: flex; justify-content: space-between; font-size: 13px; }
+    .val { font-fami    .val { fontcolor: #3    .val { font-fami    . }
+    .main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; }
+    canvas { border: 1px solid #334155; border-radius: 10px; background: #050811; cursor: crosshair; }
+    .hint { font-size: 12px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="sidebar">
+    <h1>Neural Apex RL</h1>
+    <div class="card">
+      <label>1. Import Satellite / Maps Track</label>
+      <input type="file" id="mapFile" accept="image/*" />
+      <label>Asphalt Color Tolerance: <span id="tolVal">16</span></label>
+      <input type="range" id="tol" min=      <input type="range" id="tol" min=      <input type="range" id="tol" min=      <input type="range" id="tol" min=      <input type="ve, then click directly on the track asphalt on the canvas to extract it.</span>
+                                           nera                                           nera                            2. Progressive RL Mode</label>
+      <button class="green" onclick="setMode      <button class="green" onclick="setMode      <button class="green" onclick="setMode      <button class="green" onclick="setModen>
+      <button onclick="reloadWeights()">Reload stage1_general.pt</button>
+    </div>
+
+    <div class="card">
+      <label>Live Telemetry</label>
+            las      t"><span>Mode:</span><span class=            las      t"><sn></div>
+      <div class="stat"><span>Speed:</span><span class="val" id="spdStat">0.0</span></div>
+      <div class="stat"><span>Current Lap:</span><span class="val" id="curLap">0</span></div>
+      <div class="stat"><span>Best Lap (steps):</span><span class="val" id="bestLap">--</span></div>
+      <div class="stat"><span>Completed Laps:</span><span class="val" id="lapCount">0</span></div>
+    </div>
+  </div>
+
+  <div class="main">
+    <canvas id="simCanvas" widt    <canvas id="simCanvas" widt    <canvas id="simCanvas" widt    <canvas id="simCanvas" widt    <canvas id="simCanvas" widt    <canvas id="simCanvas"
+
+                                                                                                                                                                                  en                                                                       endingFile = e.target.files[0];
+                                       onst reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Imag        const img = new Imag        const img = new Imag        const img = new Imag     0,        const img = new Imag        const img = new Imag        const img = new Imag        ngFile);
+    });
+
+    canvas.addEventListener("click", async (e) => {
+      if (!pendingFile) return;
+                                                                                                  t);
+      const y = Math.round(e.clientY - r      const y = Math.round(e.clientY - r      const y = Math.round(e.clientY - r      const y = Math.round(e.clientY - r      const y = Math.round(e.clientY - r      const y = MathentById("tol").value);
+      const res = await fetch("/api/upload_map", { method: "POST", body: fd });
+      applyTrackData(await res.json());
+      ws.send(JSON.stringify({ type: "reset_track" }));
+    });
+
+    function applyTrackData(data) {
+      if (data.mask_b64) {
+        const img = new Image();
+        img.onload = () => { maskImg = img; };
+        img.src = data.mask_b64;
+                                                                                                                                                                                                                               ad     dura                                                 ppend("seed", Math.floor(Math.random() * 10000));
+      const res = await fetch("/api/procedural", { method: "POST", body: fd });
+      applyTrackData(await res.json());
+      ws.send(JSON.stringify({ type: "reset_track" }));
+    }
+
+    async function reloadWeights() {
+      await fetch("/api/reload_weights", { method: "POST" });
+      ws.send(JSON.stringify({ type: "reset_trac      ws.send(JSON.stringify({ type: "reset_trac      ws.send(JSON.stringify({);
+
+    const ws = new WebSocket(`ws://${location.host}/ws/sim`);
+    function setMode(m) { ws.send(JSON.stringify({ type: "set_mode", mode: m })); }
+
+    ws.onmessage = (ev) => {
+      const d = JSON.parse(ev.data);
+      document.getElementById("mStat").innerText = d.mode.toUpperCase();
+      document.getElementById("spdStat").innerText = d.speed.toFixed(1) + " px/s";
+      document.getElementById("curLap").innerText = d.lap_steps;
+      document.getElementById("bestLap").innerText = d.best_lap ?? "--";
+      document.getElementById("lapCount").innerText = d.lap_history.length;
+
+      ctx.clearRect(0, 0, 80      ctx.clearRect(0, 0, 80      ctx.clearRect(0, 0, 80      ctx.clearRect(0Ima      ctx.clearRect(0, 0, 80      ctx.x.globalAlpha = 0.25;
+        if (maskImg) ctx.drawImage(maskImg,        if (maskImg) ctx.drawImage(lA        if (maskImg) ctx.drawImage(maskImg,        if (maskIe(        if (maskImg) ctx.drawImage(maskImg,        if (maskImg) ctx.drawImage(lA        if (maskImg) ctx.drawImage(maskImg,               if (maskImg) ctx.drawImage(maskImg,        if (maskIat        if (maskImg) ctx.drawImage(maskImg,        if (maskImg) ctx.drawImage(lA  okeStyle = `hsl(${hue}, 90%, 50%)`;
+        ctx.lineWidth = 3;
+                                                                             1);
+        ctx.stroke();
+      }
+
+      const numRays = d.lidar.length;
+      for (let i = 0; i < numRays; i++) {
+        const angle = d.heading - M        const angle = d.heading - M        const angle = d.heading - Mar[        const angle = d.heading - M        const angle = d.heading - M    65)" : "rgba(56,189,248,0.35)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(d.x, d.y);
+        ctx.lineTo(d.x + Math.cos(angle) * dist, d.y + Math.sin(angle) * dist);
+        ctx.stroke();
+      }
+
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      ctx.rotate(d.heading);
+      ctx.fillStyle = "#f43f5e";
+      ctx.fillRect(-10, -5, 20, 10);
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillRect(2, -4, 5, 8);
+      ctx.restore();
+    };
+  </script>
+</body>
+</html>
