@@ -85,8 +85,9 @@ class RaceTrackEnv:
         if crashed:
             return self._get_obs(), -10.0, True, {"crashed": True, "lap_time": self.best_lap_steps, "progress": self.total_progress}
 
-        dists = np.sum((self.track.centerline - np.array([self.x, self.y], dtype=np.float32)) ** 2, axis=1)
-        nearest_wp = int(np.argmin(dists))
+        win_idx = (np.arange(-5, 18) + self.current_wp) % self.num_waypoints
+        dists = np.sum((self.track.centerline[win_idx] - np.array([self.x, self.y], dtype=np.float32)) ** 2, axis=1)
+        nearest_wp = int(win_idx[np.argmin(dists)])
         delta_wp = (nearest_wp - self.current_wp) % self.num_waypoints
         if delta_wp > self.num_waypoints // 2:
             delta_wp -= self.num_waypoints
@@ -96,7 +97,7 @@ class RaceTrackEnv:
         if delta_wp > 0:
             self.total_progress += delta_wp
             reward += 0.6 * delta_wp
-            if self.current_wp > self.num_waypoints * 0.8 and nearest_wp < self.num_waypoints * 0.2:
+            if self.current_wp > self.num_waypoints * 0.85 and nearest_wp < self.num_waypoints * 0.15 and self.total_progress >= self.num_waypoints * 0.90:
                 lap_completed = True
                 if self.best_lap_steps is None or self.lap_steps < self.best_lap_steps:
                     self.best_lap_steps = self.lap_steps

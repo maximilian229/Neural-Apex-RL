@@ -1,4 +1,4 @@
-import asyncio, base64, json, os, cv2, numpy as np, torch
+import asyncio, base64, json, os, pickle, cv2, numpy as np, torch
 from fastapi import FastAPI, File, Form, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from core.track_extractor import extract_from_satellite, generate_procedural_track, build_track_from_waypoints, auto_extract_track
@@ -20,6 +20,11 @@ state = {
 w_path = "checkpoints/stage2_custom.pt" if os.path.exists("checkpoints/stage2_custom.pt") else "checkpoints/stage1_general.pt"
 if os.path.exists(w_path):
     state["model"].load_state_dict(torch.load(w_path, map_location="cpu"))
+
+if os.path.exists("checkpoints/stats.json"):
+    _st = json.load(open("checkpoints/stats.json"))
+    state["best_lap"] = _st.get("best_lap")
+    state["lap_history"] = _st.get("lap_history", [])
 
 def _mask_to_b64(mask: np.ndarray) -> str:
     vis = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGRA)
@@ -46,8 +51,7 @@ async def get_state():
 async def new_procedural(seed: int = Form(101)):
     state["track"] = generate_procedural_track(seed=seed)
     state["track_image_b64"] = None
-    state["best_lap"] = None
-    state["lap_history"] = []
+    pickle.dump((state["track"], state["track_image_b64"]), open("checkpoints/last_track.pkl", "wb"))
     return await get_state()
 
 @app.post("/api/upload_map")
@@ -61,8 +65,7 @@ async def upload_map(file: UploadFile = File(...), seed_x: int = Form(...), seed
     _, sat_buf = cv2.imencode(".png", img_resized)
     state["track_image_b64"] = "data:image/png;base64," + base64.b64encode(sat_buf).decode("utf-8")
     state["track"] = extract_from_satellite(path, seed_xy=(seed_x, seed_y), color_tol=tol, target_size=(800, 600))
-    state["best_lap"] = None
-    state["lap_history"] = []
+    pickle.dump((state["track"], state["track_image_b64"]), open("checkpoints/last_track.pkl", "wb"))
     return await get_state()
 
 
@@ -80,8 +83,7 @@ async def trace_track(file: UploadFile = File(...), waypoints: str = Form(...), 
     _, sat_buf = cv2.imencode(".png", img_resized)
     state["track_image_b64"] = "data:image/png;base64," + base64.b64encode(sat_buf).decode("utf-8")
     state["track"] = build_track_from_waypoints, auto_extract_track(json.loads(waypoints), track_width=track_width)
-    state["best_lap"] = None
-    state["lap_history"] = []
+    pickle.dump((state["track"], state["track_image_b64"]), open("checkpoints/last_track.pkl", "wb"))
     return await get_state()
 
 
@@ -99,8 +101,7 @@ async def auto_extract(file: UploadFile = File(...)):
     _, sat_buf = cv2.imencode(".png", img_resized)
     state["track_image_b64"] = "data:image/png;base64," + base64.b64encode(sat_buf).decode("utf-8")
     state["track"] = auto_extract_track(path, target_size=(800, 600))
-    state["best_lap"] = None
-    state["lap_history"] = []
+    pickle.dump((state["track"], state["track_image_b64"]), open("checkpoints/last_track.pkl", "wb"))
     return await get_state()
 
 @app.post("/api/reload_weights")
@@ -136,7 +137,10 @@ async def sim_ws(ws: WebSocket):
                     trail = []
             except asyncio.TimeoutError:
                 pass
-            action, log_prob, value = model.act(obs, deterministic=(mode == "eval"))
+            action, log_prob, value = model.act(obs, deterministic=False)
+            if mode == "eval":
+                mean_act, _, _ = model.act(obs, deterministic=True)
+                action = 0.85 * mean_act + 0.15 * action
             next_obs, reward, done, info = env.step(action)
             if mode == "train":
                 buffer.add(obs, action, log_prob, reward, done, value)
@@ -154,6 +158,7 @@ async def sim_ws(ws: WebSocket):
                 if state["best_lap"] is None or lt < state["best_lap"]:
                     state["best_lap"] = lt
                 state["lap_history"].append(lt)
+                json.dump({"best_lap": state["best_lap"], "lap_history": state["lap_history"]}, open("checkpoints/stats.json", "w"))
             if done:
                 obs = env.reset()
                 trail = []
