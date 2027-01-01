@@ -148,56 +148,50 @@ def build_track_from_waypoints(
     return TrackData(mask, centerline, start_pos, start_angle)
 
 
+_sam_pipe = None
+
 def auto_extract_track(
     image_path: str,
     target_size: tuple[int, int] = (800, 600),
     num_waypoints: int = 260,
 ) -> TrackData:
-    """
-    AI Track Extractor:
-    1. Isolates the interior circuit region bounded by FIA/CIK blue & red curbs
-       (filling the closed curb envelope so outer access roads are completely ignored).
-    2. Extracts the single largest closed-loop track ribbon and fits a smooth spline.
-    """
+    """Uses Meta Segment Anything (SAM) Vision Transformer to segment the race circuit."""
+    global _sam_pipe
+    from PIL import Image
+    from transformers import pipeline
+
     img = cv2.imread(image_path)
     if img is None:
         raise FileNotFoundError(f"Could not load image: {image_path}")
 
     img = cv2.resize(img, target_size, interpolation=cv2.INTER_AREA)
     h, w = img.shape[:2]
-    blurred = cv2.bilateralFilter(img, d=9, sigmaColor=50, sigmaSpace=50)
-    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
 
-    # Detect blue runoff aprons and red/white curbs
-    blue_b = cv2.inRange(hsv, (90, 28, 45), (140, 255, 255))
-    red_b = cv2.bitwise_or(cv2.inRange(hsv, (0, 40, 45), (15, 255, 255)), cv2.inRange(hsv, (160, 40, 45), (180, 255, 255)))
-    curbs = cv2.bitwise_or(blue_b, red_b)
-    curbs = cv2.morphologyEx(curbs, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8), iterations=2)
+    if _sam_pipe is None:
+        _sam_pipe = pipeline("mask-generation", model="facebook/sam-vit-base", device=-1)
 
-    if np.count_nonzero(curbs) > 1500:
-        # Build convex/concave hull around all track curbs to mask out outer highway & trailers
-        curb_pts = np.column_stack(np.where(curbs > 0))[:, ::-1]  # (x, y)
-        hull = cv2.convexHull(curb_pts)
-        interior_zone = np.zeros((h, w), dtype=np.uint8)
-        cv2.fillConvexPoly(interior_zone, hull, 255)
-        # Erode slightly so the outer perimeter road outside the red/blue border is excluded
-        interior_zone = cv2.erode(interior_zone, np.ones((19, 19), np.uint8), iterations=1)
+    outputs = _sam_pipe(pil_img, points_per_batch=64)
+    best_mask = None
+    best_score = -1.0
 
-        inv_curbs = np.where(curbs > 0, 0, 255).astype(np.uint8)
-        dist_to_curb = cv2.distanceTransform(inv_curbs, cv2.DIST_L2, 5)
-        ribbon = np.where((dist_to_curb >= 2) & (dist_to_curb <= 34) & (interior_zone > 0), 255, 0).astype(np.uint8)
-        ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)), iterations=2)
-        ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+    for m in outputs["masks"]:
+        comp = (m.astype(np.uint8)) * 255
+        # Ignore outer border highway/buildings
+        comp[:25, :] = 0; comp[-20:, :] = 0; comp[:, :85] = 0; comp[:, -25:] = 0
+        area = cv2.countNonZero(comp)
+        if area < 4000 or area > (w * h * 0.45):
+            continue
+        contours, hierarchy = cv2.findContours(comp, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        has_hole = hierarchy is not None and np.any(hierarchy[0][:, 3] != -1)
+        perim = sum(cv2.arcLength(c, True) for c in contours)
+        score = ((perim ** 2) / (area + 1e-5)) * (3.0 if has_hole else 0.4)
+        if score > best_score:
+            best_score = score
+            best_mask = comp
 
-        n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(ribbon)
-        best_lbl = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
-        best_mask = np.where(lbls == best_lbl, 255, 0).astype(np.uint8)
-    else:
-        grass = cv2.inRange(hsv, (32, 35, 35), (88, 255, 255))
-        road = cv2.morphologyEx(np.where(grass == 0, 255, 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
-        n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(road)
-        best_lbl = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
-        best_mask = np.where(lbls == best_lbl, 255, 0).astype(np.uint8)
+    if best_mask is None:
+        raise ValueError("SAM could not isolate a closed track loop.")
 
     centerline = _compute_ordered_centerline(best_mask, num_waypoints)
     clean_mask = np.zeros((h, w), dtype=np.uint8)
