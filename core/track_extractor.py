@@ -162,8 +162,8 @@ def auto_extract_track(
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
 
     # 1. Detect bright FIA/CIK blue runoff aprons & red/white curbs
-    blue_b = cv2.inRange(hsv, (92, 50, 45), (138, 255, 255))
-    red_b = cv2.bitwise_or(cv2.inRange(hsv, (0, 65, 45), (14, 255, 255)), cv2.inRange(hsv, (162, 65, 45), (180, 255, 255)))
+    blue_b = cv2.inRange(hsv, (90, 28, 45), (140, 255, 255))
+    red_b = cv2.bitwise_or(cv2.inRange(hsv, (0, 40, 45), (15, 255, 255)), cv2.inRange(hsv, (160, 40, 45), (180, 255, 255)))
     curbs = cv2.bitwise_or(blue_b, red_b)
     curbs = cv2.morphologyEx(curbs, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
 
@@ -172,8 +172,8 @@ def auto_extract_track(
         inv_curbs = np.where(curbs > 0, 0, 255).astype(np.uint8)
         dist_to_curb = cv2.distanceTransform(inv_curbs, cv2.DIST_L2, 5)
         # Keep asphalt within 34px of painted curbs, excluding outer perimeter road
-        ribbon = np.where((dist_to_curb >= 3) & (dist_to_curb <= 34), 255, 0).astype(np.uint8)
-        ribbon[:25, :] = 0; ribbon[-25:, :] = 0; ribbon[:, :35] = 0; ribbon[:, -25:] = 0
+        ribbon = np.where((dist_to_curb >= 3) & (dist_to_curb <= 36), 255, 0).astype(np.uint8)
+        ribbon[:12, :] = 0; ribbon[-12:, :] = 0; ribbon[:, :12] = 0; ribbon[:, -12:] = 0
         ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=2)
         ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
         n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(ribbon)
