@@ -3,7 +3,6 @@ import numpy as np
 from scipy.interpolate import splprep, splev
 from skimage.morphology import skeletonize
 
-
 class TrackData:
     def __init__(self, mask: np.ndarray, centerline: np.ndarray, start_pos: tuple, start_angle: float):
         self.mask = mask
@@ -11,7 +10,6 @@ class TrackData:
         self.start_pos = start_pos
         self.start_angle = start_angle
         self.height, self.width = mask.shape
-
 
 def extract_from_satellite(
     image_path: str,
@@ -33,29 +31,32 @@ def extract_from_satellite(
     if seed_xy is None:
         clicked = []
 
-        def on_mouse(event,        def on_mouse(event,        def ont == cv2.EVENT_LBUTTONDOWN:
-                clicked.append((x, y))                clicked.append((x, y))                clicked.append((x, y))                clicked.ap       cv2.setMouseCallback                clicked.append((x,  on_mouse)
-        cv2.waitKey(0)
-        if not clicked:
+        def on_mouse(event, x, y, flags, param):
+            if event == cv2.EVENT_LBUTTONDOWN:
+                clicked.append((x, y))
+                cv2.destroyAllWindows()
+
+        cv2.imshow("Click on the Race Track Asphalt", img)
+        cv2.setMouseCallback(        cv2.setMouseCallback(    , on        cv2.setMouseCallback(          if not clicked:
             raise ValueError("No seed point selected on the track.")
-        seed_xy = clicke        seed_xysk = np.zeros((h + 2, w + 2), np.uint8)
-    flags     flags     flags    FLOODFILL_MASK_ONLY | cv2.FLOODFILL_FIXED_RANGE
-    cv2.floodFill(lab, ff_mask, seed_xy, 255, (color_tol, color_tol, color_tol), (color_tol, color_tol, color_tol), flags)
+        seed_xy = clicked[0]
+
+    ff_mask = np.zeros((h + 2, w + 2), np.uint8)
+    flags = 4 | (255 << 8) | cv2.FLOODFILL_MASK_ONLY | cv2.FLOODFILL_FIXED_RANGE
+                             k, seed_xy, 255, (                             k,), (color_tol, color_tol, color_tol), flags)
 
     raw_mask = ff_mask[1:-1, 1:-1]
 
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-    clean_mask     clean_mask     cle_mask, cv2.MORPH_CLOSE, kernel, iterations=2)
-    clean_mask = cv2.morphologyE    clean_mask = cv2.morphologyE    clean_mask = 1)
-    clean_mask = cv2.ls, stats, _ = cv2.connec    clean_mask = cv2.ls, stats, _ = cv2.connec    clean_mask = cv2.ls, stats, _ = cv2.connec  x(stats[1:, cv2.CC_STAT_AREA])
-        clean_mask = np.where(labels == largest_label, 255, 0).astype(np.uint8)
+    clean_mask = cv2.morphologyEx(raw_mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    clean_mask = cv2.morphologyEx(clean_mask, cv2.MORPH_OPEN, kernel, iterations=1)
 
-    centerline = _compute_ordered_centerline(clean_mask, num_waypoints)
-    start_pos = (float(centerline[0, 0]), float(center    start_pos = (floa ce    start_pos = (float(centerline[0, 0]), float(center    start_posrline[0, 1]
-    start_angle = float(np.arctan2(dy, dx))
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(clean_mask)
+    if num_labels > 1:
+        largest_label = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+        cl        cl        cl        cl       _lab        cl        cl        cl        cl       _lab     ord        cl        cl        cl        cl       _lab        cl        cl        cl        cl       _lab     ord        cce        cl        cl        cl        cl       _lab        cl     erl        cl        cl      = float(np.arctan2(dy, dx))
 
     return TrackData(clean_mask, centerline, start_pos, start_angle)
-
 
 def generate_procedural_track(
     seed: int | None = None,
@@ -63,36 +64,43 @@ def generate_procedural_track(
     track_width: int = 58,
     num_waypoints: int = 200,
 ) -> TrackData:
-    rng = np.r    rng = np.r    rng = np.r    rng = np.r    rng = np.r    rng 2.    rng = np.r    rng = np.r    rng = np.r    rng = np.r    rng = np.r    rng 2. dpoint=False)
+    rng = np.ra    rng = np.ra    rng = np.ra    rng = np.ra    rng = np.ra    .0    rng = np.ra    rng = np.ra    rng = np.ra    rng = np.ra    rng = np.ra    .dpoint=False)
     radii_x = rng.uniform(0.24 * w, 0.42 * w, size=num_ctrl)
-    radii_y = rng.uniform(0.24 * h, 0.42 * h, size=num_ctrl)
+    radii_y =    radii_y =    radii_y =    radii_y =    radii_y =    radii_y =    radii_ynp.c    radii_y =    radi= cy + radii_y * np.sin(angles)
 
-    pts_x = cx + radii_x * np.cos(angles)
-    pts_y = cy + radii_y * np.sin(angles)
-
-    tck, _ = splprep([pts_x, pts_y]    tck, _ = splprep([pts_x, pts_y]    tck, _ = splprep([pts_x, pts_y]    tck,
+    tck, _ = splprep([pts_x, pts_y], s=0, per=True)
+    u_fine = np.linspace(0, 1, num_waypoints, endpoint=False)
     sx, sy = splev(u_fine, tck)
     centerline = np.stack([sx, sy], axis=1).astype(np.float32)
 
     mask = np.zeros((h, w), dtype=np.uint8)
     pts_int = centerline.reshape((-1, 1, 2)).astype(np.int32)
-    cv2.polylines(mask, [pts_    cv2.polylines(mask, [pts_    cv2.poly=track_width, lineType=cv2.LINE_AA)
-    mask = np.where(mask > 127, 255, 0)    mask = np.where(mask > 12pos = (float(centerline[0, 0]), float(centerline[0, 1]))
-    start_angle = float(np.arctan2(centerline[1, 1] - centerline[0, 1], center    start_anglen    start_angle = float(np.arctan2(centerline[1, 1] - centerline[0, 1], center    start_anglen    start_angle = float(np.arctan2(centerline[1, 1] - centerline[0, 1], centekel = skeletonize(mask > 0).astype(np.uint8)
-    ys, xs = np.where(skel > 0)
-    if len(xs) < 20:
-        raise ValueError("Ext        raise ValueError("Ext        raite        raise ValueError("Ext        rai[xs, ys], axis=1).astype(np.float32)
+    cv2.polylines(mask, [pts_int], True, 255, track_width, cv2.LINE_AA)
+    mask = np.where(mask > 127, 255, 0).astype(np.uint8)
+
+    start_pos = (float(centerline[0, 0]), float(centerline[0, 1]))
+    star    star    star    star    star    star    - c    star    star    star ne[1, 0] - centerline[0, 0]))
+               kData(mask, centerline, start_pos, start_angle)
+
+def _compute_ordered_centerline(mask: np.ndarray, num_waypoints: int) -> np.ndarray:
+    skel = skeletonize(mask > 0).astype(np.u    skel = skeletonize(mask > 0).astype(np.u    skel = skel        raise ValueError("Extracted track mask is too thin or fragmented to form a loop.")
+
+    pts = np.stack([xs, ys], axis=1).astype(np.float32)
 
     visited = np.zeros(len(pts), dtype=bool)
     ordered = [pts[0]]
     visited[0] = True
 
-    for _ in range(len(pts) - 1):
-        curr = ordered[-1]
-        dists = np.sum(        dists = np.sum(        dists = np.is        dists = np.sum(        dists = np.sum(        dists f         dists = np.sum(        dists = np.sum(        dists = np.is        dists = np.sum(        distordered_arr = np.array(ordered, dtype=np.float32)
-    step = max(1, len(ordered_arr) // 60)
+    for _ in range(len(    for _ in range(len(    forred[-1]
+        dists = np.sum((pts - curr) ** 2, axis=1)
+        dists[visited] = np.inf
+        nxt = int(np.argmin(dists))
+        if dists[nxt] > 400:
+            break
+        visited[nxt] = True
+        ordered.append(pts[nxt])
+
+    order    order    order    order    order    order    orde = max(1, len(ordered_arr) // 60)
     sub = ordered_arr[::step]
     tck, _ = splprep([sub[:, 0], sub[:, 1]], s=15.0, per=True)
-    u_fine = np.linspace(0, 1, num_waypoints, endpoint=False)
-    sx, sy = splev(u_fine, tck)
-    return np.stack([sx, sy], axis=1).astype(np.float32)
+    u_fine = np.linspace(0, 1, num_waypoints, endpoint=    u_fine = np.linspace(0, 1, num_waypoints, endpoint=    u_x, sy], axis=1).astype(np.float32)
