@@ -148,65 +148,60 @@ def build_track_from_waypoints(
     return TrackData(mask, centerline, start_pos, start_angle)
 
 
-_sam_model = None
-_sam_proc = None
-
-def _run_sam_points(pil_img, points: list[list[int]]) -> np.ndarray:
-    global _sam_model, _sam_proc
-    import torch
-    from transformers import SamModel, SamProcessor
-    if _sam_model is None:
-        _sam_proc = SamProcessor.from_pretrained("facebook/sam-vit-base")
-        _sam_model = SamModel.from_pretrained("facebook/sam-vit-base")
-    inputs = _sam_proc(pil_img, input_points=[points], return_tensors="pt")
-    with torch.no_grad():
-        outputs = _sam_model(**inputs)
-    masks = _sam_proc.image_processor.post_process_masks(
-        outputs.pred_masks.cpu(), inputs["original_sizes"].cpu(), inputs["reshaped_input_sizes"].cpu()
-    )[0][0]
-    # Pick the medium-area track mask (not tiny patch, not whole image)
-    best_m, best_s = None, -1.0
-    for idx in range(masks.shape[0]):
-        m = (masks[idx].numpy().astype(np.uint8)) * 255
-        area = cv2.countNonZero(m)
-        if area < 3500 or area > 220000:
-            continue
-        contours, hierarchy = cv2.findContours(m, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
-        has_hole = hierarchy is not None and np.any(hierarchy[0][:, 3] != -1)
-        perim = sum(cv2.arcLength(c, True) for c in contours)
-        score = ((perim ** 2) / (area + 1e-5)) * (3.0 if has_hole else 0.5)
-        if score > best_s:
-            best_s, best_m = score, m
-    return best_m
-
 def auto_extract_track(
     image_path: str,
     target_size: tuple[int, int] = (800, 600),
     num_waypoints: int = 260,
 ) -> TrackData:
-    from PIL import Image
     img = cv2.imread(image_path)
     if img is None:
         raise FileNotFoundError(f"Could not load image: {image_path}")
-    img = cv2.resize(img, target_size, interpolation=cv2.INTER_AREA)
-    h, w = img.shape[:2]
-    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
 
-    # Prompt SAM at 4 standard track locations (top straight, bottom straight, left, right)
+    # Pad image with white border to match 800x600 without stretching square track diagrams
+    tw, th = target_size
+    ih, iw = img.shape[:2]
+    scale = min((tw - 40) / iw, (th - 40) / ih)
+    nw, nh = int(iw * scale), int(ih * scale)
+    resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+    canvas = np.full((th, tw, 3), 255, dtype=np.uint8)
+    ox, oy = (tw - nw) // 2, (th - nh) // 2
+    canvas[oy:oy + nh, ox:ox + nw] = resized
+
+    gray = cv2.cvtColor(canvas, cv2.COLOR_BGR2GRAY)
+    # 1. Clean grayscale diagram path (light-gray track ribbon 150..242 on white 255 background)
+    ribbon = np.where((gray >= 150) & (gray <= 242), 255, 0).astype(np.uint8)
+    ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8), iterations=2)
+    ribbon = cv2.morphologyEx(ribbon, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8), iterations=1)
+
+    n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(ribbon)
     best_mask = None
-    for pt in [[400, 70], [400, 520], [130, 300], [670, 300]]:
-        m = _run_sam_points(pil_img, [pt])
-        if m is not None:
-            best_mask = m
-            break
+    for lbl in range(1, n_lbl):
+        area = stats[lbl, cv2.CC_STAT_AREA]
+        if 4000 < area < (tw * th * 0.45):
+            comp = np.where(lbls == lbl, 255, 0).astype(np.uint8)
+            contours, hierarchy = cv2.findContours(comp, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+            if hierarchy is not None and np.any(hierarchy[0][:, 3] != -1):
+                best_mask = comp
+                break
+
     if best_mask is None:
-        raise ValueError("SAM could not isolate track loop.")
+        raise ValueError("Could not detect closed track loop in diagram.")
 
     centerline = _compute_ordered_centerline(best_mask, num_waypoints)
-    clean_mask = np.zeros((h, w), dtype=np.uint8)
-    pts_int = centerline.reshape((-1, 1, 2)).astype(np.int32)
-    cv2.polylines(clean_mask, [pts_int], True, 255, 30, cv2.LINE_AA)
+    # Reverse direction if needed so bottom straight runs right-to-left (matching Homestead arrow)
+    bottom_idx = int(np.argmax(centerline[:, 1]))
+    nxt_idx = (bottom_idx + 1) % num_waypoints
+    if centerline[nxt_idx, 0] > centerline[bottom_idx, 0]:
+        centerline = centerline[::-1].copy()
+
+    # Start right at the bottom-left start/finish line
+    start_idx = int(np.argmin(np.abs(centerline[:, 1] - np.max(centerline[:, 1])) + np.abs(centerline[:, 0] - tw * 0.42)))
+    centerline = np.roll(centerline, -start_idx, axis=0)
+
+    clean_mask = np.zeros((th, tw), dtype=np.uint8)
+    cv2.polylines(clean_mask, [centerline.reshape((-1, 1, 2)).astype(np.int32)], True, 255, 28, cv2.LINE_AA)
     clean_mask = np.where(clean_mask > 127, 255, 0).astype(np.uint8)
+
     start_pos = (float(centerline[0, 0]), float(centerline[0, 1]))
     start_angle = float(np.arctan2(centerline[1, 1] - centerline[0, 1], centerline[1, 0] - centerline[0, 0]))
     return TrackData(clean_mask, centerline, start_pos, start_angle)
